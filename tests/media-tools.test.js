@@ -326,6 +326,72 @@ test('a video gets frames plus Gemini watching it with sound, or Whisper transcr
     assert.deepEqual(errors, []);
 });
 
+test('speech to text works with only an OpenAI key, and falls from Groq to OpenAI', async t => {
+    if (launched.skip) return t.skip(launched.skip);
+    const { page, errors } = await openPlainPage(t, []);
+    const calls = [];
+    const cors = { 'access-control-allow-origin': '*' };
+    const fields = route => {
+        const body = route.request().postDataBuffer().toString('latin1');
+        const field = name => (body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`)) || [])[1];
+        return { model: field('model'), format: field('response_format'), auth: route.request().headers().authorization };
+    };
+    await page.route('https://api.groq.com/openai/v1/audio/transcriptions', route => {
+        calls.push({ to: 'groq', ...fields(route) });
+        route.fulfill({ status: 429, contentType: 'application/json', headers: cors, body: JSON.stringify({ error: { message: 'Rate limit reached' } }) });
+    });
+    await page.route('https://api.openai.com/v1/audio/transcriptions', route => {
+        const f = fields(route);
+        calls.push({ to: 'openai', ...f });
+        route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify(f.format === 'verbose_json'
+            ? { text: 'Hello there.', duration: 3, segments: [{ start: 1, end: 3, text: 'Hello there.' }] }
+            : { text: 'Make the button blue.' }) });
+    });
+    const out = await page.evaluate(async () => {
+        groqKey = '';
+        openaiKey = 'sk-proj-TestKeyForCoDevSpeech123456';
+        const voice = await transcribeWithWhisper(new Blob([new Uint8Array(4000)], { type: 'audio/webm' }), 2);
+        const sound = await transcribeVideoSound({ data: btoa('x'.repeat(3000)), mimeType: 'audio/webm', start: 60 });
+        groqKey = 'gsk_TestKeyForCoDevSpeech1234567890';
+        const fallback = await transcribeSpeech(new File([new Uint8Array(4000)], 'a.webm', { type: 'audio/webm' }));
+        openaiKey = '';
+        groqKey = '';
+        const none = await transcribeSpeech(new File([new Uint8Array(10)], 'a.webm')).catch(err => err.message);
+        return { voice, sound, fallback, none, spent: spendToday().usd };
+    });
+    assert.equal(out.voice, 'Make the button blue.');
+    assert.match(out.sound, /\[1:01\] Hello there\./);
+    assert.match(out.sound, /from its sound \(OpenAI, speech only\)/);
+    assert.deepEqual(out.fallback, { text: 'Make the button blue.', segments: [], by: 'OpenAI' });
+    assert.match(out.none, /Groq key \(free\) or an OpenAI key/);
+    assert.deepEqual(calls.map(c => `${c.to}:${c.model}:${c.format}`), [
+        'openai:gpt-4o-mini-transcribe:json', 'openai:whisper-1:verbose_json', 'groq:whisper-large-v3-turbo:json', 'openai:gpt-4o-mini-transcribe:json']);
+    assert.equal(calls[0].auth, 'Bearer sk-proj-TestKeyForCoDevSpeech123456');
+    assert.ok(out.spent > 0 && out.spent < 0.01, `OpenAI minutes are counted as spending (${out.spent})`);
+    assert.deepEqual(errors, []);
+});
+
+test('Settings moves an OpenAI key pasted in the Groq box to the OpenAI box, and the mic uses it', async t => {
+    if (launched.skip) return t.skip(launched.skip);
+    const { page, errors } = await openPlainPage(t, []);
+    await page.route('https://api.anthropic.com/**', route => route.fulfill({ status: 200, contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' }, body: '{"data":[]}' }));
+    const out = await page.evaluate(async () => {
+        openSettingsModal();
+        document.getElementById('modalProvider').value = 'anthropic';
+        document.getElementById('modalAnthropicKey').value = 'sk-ant-TestKeyForCoDevSettings1234567890';
+        document.getElementById('modalGroqKey').value = '  sk-proj-PastedInTheWrongBox1234567890 ';
+        await saveSettings();
+        return { groq: groqKey, openai: openaiKey, saved: localStorage.getItem('codev_openai_key'), ready: hasSpeechToText(), name: speechToTextName() };
+    });
+    assert.equal(out.groq, '');
+    assert.equal(out.openai, 'sk-proj-PastedInTheWrongBox1234567890');
+    assert.equal(out.saved, 'sk-proj-PastedInTheWrongBox1234567890');
+    assert.equal(out.ready, true);
+    assert.equal(out.name, 'OpenAI');
+    assert.deepEqual(errors, []);
+});
+
 test('Settings saves the Gemini key and image choices, and refuses a key that isn\'t one', async t => {
     if (launched.skip) return t.skip(launched.skip);
     const { page, errors } = await openPlainPage(t, []);

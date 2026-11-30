@@ -4,7 +4,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const NAMES = { groq: "GROQ", openrouter: "OPENROUTER", anthropic: "ANTHROPIC", gemini: "GEMINI", tavily: "TAVILY", azureSpeech: "AZURE_SPEECH", azureSpeechRegion: "AZURE_SPEECH_REGION", odds: "ODDS" };
+const NAMES = { groq: "GROQ", openrouter: "OPENROUTER", anthropic: "ANTHROPIC", openai: "OPENAI", gemini: "GEMINI", tavily: "TAVILY", azureSpeech: "AZURE_SPEECH", azureSpeechRegion: "AZURE_SPEECH_REGION", odds: "ODDS" };
 const keys = {};
 for (const [name, env] of Object.entries(NAMES)) {
     const value = String(process.env[`CODEV_SHARED_${env}`] || "").trim();
