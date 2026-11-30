@@ -12,7 +12,7 @@ One-time setup: **Settings > Pages > Build and deployment > Source: GitHub Actio
 
 ## Sharing CoDev with your keys built in
 
-To give someone CoDev with your keys already in it, add your keys as repository secrets (Settings > Secrets and variables > Actions): `CODEV_SHARED_GROQ`, `CODEV_SHARED_OPENROUTER`, `CODEV_SHARED_ANTHROPIC`, `CODEV_SHARED_GEMINI`, `CODEV_SHARED_TAVILY`, `CODEV_SHARED_AZURE_SPEECH` (and `CODEV_SHARED_AZURE_SPEECH_REGION`), `CODEV_SHARED_ODDS`, plus a `PRIVATE_BUILD_PASSWORD` (and optionally `CODEV_FEEDBACK_EMAIL`, where testers' feedback emails go). Any you leave out are simply not built in. Then run **Actions > Private build with built-in keys > Run workflow**, download the zips from the run, open them with 7-Zip using the password, and send the APK or installer to the person directly. These builds are never published as releases, and the public downloads have no keys.
+To give someone CoDev with your keys already in it, add your keys as repository secrets (Settings > Secrets and variables > Actions): `CODEV_SHARED_GROQ`, `CODEV_SHARED_OPENROUTER`, `CODEV_SHARED_ANTHROPIC`, `CODEV_SHARED_OPENAI`, `CODEV_SHARED_GEMINI`, `CODEV_SHARED_TAVILY`, `CODEV_SHARED_AZURE_SPEECH` (and `CODEV_SHARED_AZURE_SPEECH_REGION`), `CODEV_SHARED_ODDS`, plus a `PRIVATE_BUILD_PASSWORD` (and optionally `CODEV_FEEDBACK_EMAIL`, where testers' feedback emails go). Any you leave out are simply not built in. Then run **Actions > Private build with built-in keys > Run workflow**, download the zips from the run, open them with 7-Zip using the password, and send the APK or installer to the person directly. These builds are never published as releases, and the public downloads have no keys.
 
 The app uses a built-in key only when its own Settings has none, and Settings never shows it. Someone determined could still dig a key out of the app file, so only share it with people you trust and set a spending limit with each provider.
 
@@ -601,7 +601,7 @@ In Settings, pick **Anthropic** under *AI provider*. The app uses `claude-haiku-
 - On Android, the Windows app or any browser, paste your Anthropic key (it starts with `sk-ant-`) into the **Anthropic API Key** field. It is stored on that device only and sent straight to api.anthropic.com.
 - When you run `npm start` and `ANTHROPIC_API_KEY` is set, you can leave that field empty: the page sends its requests to `server.js`, which adds the key and passes them on, so the key never reaches the browser.
 
-Voice input still uses Groq Whisper, so add a Groq key too if you want the mic button.
+Anthropic has no speech-to-text, so in the Windows app (and browsers whose own speech recognition fails) the mic button needs a Groq key (free) or an OpenAI key (about $0.18 an hour of talking with `gpt-4o-mini-transcribe`) in Settings. With both, Groq goes first and OpenAI takes over if Groq fails. The Android app uses the phone's own speech recognition and needs no key.
 
 ## "System Error: Failed to fetch"
 
