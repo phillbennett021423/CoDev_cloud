@@ -1425,3 +1425,27 @@ test('every small tab inside a card\'s sections is clicked and read, never a pic
     assert.ok(!clicks.some(c => /Over|ALT|1Q|PTS/.test(c)), clicks.join(' | '));
     assert.equal(clicks[clicks.length - 1], 'L10', 'the window that was on is clicked again at the end');
 });
+
+test('a read that hangs (or was cut off by a restart) frees the Outlier browser on its own', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outlier-stuck-'));
+    let launches = 0;
+    const playwright = { chromium: {
+        executablePath: () => '',
+        // The first read hangs for good, like one cut off when CoDev closed; later ones fail fast.
+        launchPersistentContext: () => (++launches === 1 ? new Promise(() => {}) : Promise.reject(new Error('no browser here')))
+    } };
+    const logs = [];
+    const pipeline = createOutlierPipeline({ dataDir, playwright, log: line => logs.push(line) });
+    pipeline.research({ player: 'Tyrese Maxey' }).catch(() => {});
+    await new Promise(r => setImmediate(r));
+    await assert.rejects(pipeline.research({ player: 'Rudy Gobert' }), /busy \(research\) and still making progress/, 'a live read still holds the browser');
+    const realNow = Date.now;
+    Date.now = () => realNow() + 4 * 60 * 1000;
+    try {
+        const err = await pipeline.research({ player: 'Rudy Gobert' }).catch(e => e);
+        assert.doesNotMatch(String(err && err.message), /busy/, 'a stuck read no longer blocks the next call');
+        assert.ok(logs.some(line => /stuck on "research"/.test(line)), 'the takeover is logged');
+    } finally {
+        Date.now = realNow;
+    }
+});

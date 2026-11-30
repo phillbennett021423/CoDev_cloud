@@ -154,6 +154,15 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
     // propsUrl: the props board's address once reached, where the next visit starts (Outlier
     // itself reopens on +EV). progress: what a long read is on, for the Outlier tab.
     const state = { busy: null, signedIn: null, lastError: null, lastRun: null, signInContext: null, propsUrl: null, progress: null, cooldownUntil: 0, analysisError: null };
+    // A read that hangs, or one whose page was closed while CoDev restarted, must never keep
+    // the browser "busy" for good. Every step a read reports (state.progress) is a heartbeat;
+    // when the browser has been busy this long with no heartbeat, the next call takes it over
+    // (closing the stuck window) instead of failing with "busy" until CoDev is restarted.
+    const STALE_BUSY_MS = 3 * 60 * 1000;
+    let progressText = null;
+    let busyBeat = 0;
+    let lease = 0;
+    Object.defineProperty(state, 'progress', { enumerable: true, get: () => progressText, set: value => { progressText = value; busyBeat = Date.now(); } });
     // After Outlier says 429 (too many requests), no tool opens Outlier again for this
     // long: agents get the reads already made instead of looping on a limited site.
     const COOLDOWN_MS = 10 * 60 * 1000;
@@ -241,25 +250,41 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
         throw new Error(`No browser could start for Outlier. Install Chrome or run "npx playwright install chromium".\n${failures.join('\n')}`);
     }
 
+    // Takes the one browser for a job and returns its lease; release(lease) frees it only
+    // if no newer job has taken it over since.
     function claim(what) {
+        if (state.busy && state.busy !== 'signin' && Date.now() - busyBeat > STALE_BUSY_MS) {
+            log(`[Outlier] The browser was stuck on "${state.busy}" with no progress for ${Math.round((Date.now() - busyBeat) / 1000)}s; closing it and taking over.`);
+            state.busy = null;
+            progressText = null;
+            closeShared();
+        }
         if (state.busy) throw new Error(state.busy === 'signin'
             ? 'The Outlier sign-in window is still open. Finish signing in and close it first.'
-            : `The Outlier browser is busy (${state.busy}). Try again in a moment.`);
+            : `The Outlier browser is busy (${state.busy}) and still making progress. Try again in a moment.`);
         state.busy = what;
+        busyBeat = Date.now();
         state.lastError = null;
+        return ++lease;
+    }
+
+    function release(held) {
+        if (held !== lease) return;
+        state.busy = null;
+        progressText = null;
     }
 
     // Opens a visible window on this computer with the pipeline's profile. The
     // user signs in to Outlier and closes it; the cookie stays in the profile.
     async function signIn() {
-        claim('signin');
+        const held = claim('signin');
         let context;
         try {
             // The profile can only be open once: the live view's copy closes.
             await closeShared();
             context = await launch({ headless: false });
         } catch (err) {
-            state.busy = null;
+            release(held);
             state.lastError = err.message;
             throw err;
         }
@@ -269,7 +294,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
         const done = () => {
             if (state.signInContext !== context) return;
             state.signInContext = null;
-            state.busy = null;
+            release(held);
             state.signedIn = null; // checked on the next read
             log('[Outlier] Sign-in window closed.');
         };
@@ -485,7 +510,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
     // re-scores. agentId defaults to the signed-in Outlier browser.
     async function readOpenPage({ agentId = SESSION, kind = 'props', merge = true } = {}) {
         if (!shared) throw new Error('Reading an open page needs the browser service (playwright-core).');
-        if (merge && state.busy && state.busy !== 'signin') throw new Error(`The Outlier browser is busy (${state.busy}). Try again in a moment.`);
+        if (merge && state.busy && state.busy !== 'signin' && Date.now() - busyBeat <= STALE_BUSY_MS) throw new Error(`The Outlier browser is busy (${state.busy}). Try again in a moment.`);
         const session = shared.manager.peek(String(agentId));
         if (!session || !session.page || session.page.isClosed()) {
             throw new Error(agentId === SESSION ? 'The Outlier browser isn\'t open. Open it in the live view first, or run a scrape.' : `${agentId} has no browser open.`);
@@ -589,7 +614,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
     }
 
     async function marketRefreshRoute() {
-        claim('market');
+        const held = claim('market');
         try {
             await refreshMarket();
             if (fs.existsSync(files.scrape)) {
@@ -598,7 +623,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
             }
             return snapshotState();
         } finally {
-            state.busy = null;
+            release(held);
         }
     }
 
@@ -858,7 +883,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
     // keep: legs the user listed ({ player, stat }): only those props are audited.
     async function scrape({ pages: only = null, keep = null, onPage = null } = {}) {
         checkCooldown();
-        claim('scrape');
+        const held = claim('scrape');
         try {
             const { pages } = await visitPages({ pages: only, onPage });
             const parsed = parseCollected(pages);
@@ -898,8 +923,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
             state.lastError = err.message;
             throw err;
         } finally {
-            state.busy = null;
-            state.progress = null;
+            release(held);
         }
     }
 
@@ -908,7 +932,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
     // the player's name) and clicks nothing else.
     async function research({ url = null, section, sport, market, game, player } = {}) {
         checkCooldown();
-        claim('research');
+        const held = claim('research');
         try {
             const cfg = config();
             const start = url || boardStart(sport);
@@ -941,7 +965,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
             state.lastError = err.message;
             throw err;
         } finally {
-            state.busy = null;
+            release(held);
         }
     }
 
@@ -1284,7 +1308,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
     // a sport, read as text: the tab by its name, the sport, then the page to its end.
     async function readSection({ section, sport, day } = {}) {
         checkCooldown();
-        claim('research');
+        const held = claim('research');
         try {
             const cfg = config();
             const browser = await openForVisit(cfg);
@@ -1302,12 +1326,12 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
             state.lastError = err.message;
             throw err;
         } finally {
-            state.busy = null;
+            release(held);
         }
     }
 
     async function snapshot() {
-        claim('snapshot');
+        const held = claim('snapshot');
         try {
             const { saved } = await visitPages({ snapshot: true });
             return { ok: true, files: saved, detail: `Saved ${saved.length / 2} page(s) to ${files.snapshots}. They hold your Outlier pages, so keep them private.` };
@@ -1315,7 +1339,7 @@ function createOutlierPipeline({ dataDir = path.join(serverDataDir(), 'outlier')
             state.lastError = err.message;
             throw err;
         } finally {
-            state.busy = null;
+            release(held);
         }
     }
 

@@ -332,7 +332,7 @@ test('agents start as a blank slate, and a new task clears what the old one left
     const backend = createMockBackend({ workspace });
     const url = await backend.listen();
     t.after(() => backend.close());
-    const { page, errors } = await openPage(launched.browser, url, { steps: ['Here is the 4-leg parlay breakdown.'] });
+    const { page, errors } = await openPage(launched.browser, url, { steps: ['Here is the 4-leg parlay breakdown.', 'Here is the 4-leg parlay breakdown.', 'Here is the 4-leg parlay breakdown.'] });
     page.on('dialog', dialog => dialog.accept());
     await answerApprovals(page);
 
@@ -351,6 +351,12 @@ test('agents start as a blank slate, and a new task clears what the old one left
     const system = (await page.evaluate(() => window.__modelCalls))[0].system;
     assert.doesNotMatch(system, /move_and_slide|Vector2/);
     assert.doesNotMatch(system, /\[Memory\]:\s*$/m);
+    // A props answer that looked nothing up is sent back to research, twice at most, and
+    // what finally goes out says plainly that nothing in it was verified.
+    const calls = await page.evaluate(() => window.__modelCalls);
+    assert.equal(calls.length, 3, 'the answer went back twice');
+    assert.match(JSON.stringify(calls[1].messages || calls[1]), /CoDev proof check/);
+    await waitForChat(page, /Not verified/);
 
     // Memory written for one task is gone after "New task (clear context)".
     const after = await page.evaluate(() => {

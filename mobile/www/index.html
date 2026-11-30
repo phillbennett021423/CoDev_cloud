@@ -1351,6 +1351,8 @@
     <script src="agent-ui/code-intel.js"></script>
     <script src="agent-ui/project-brain.js"></script>
     <script src="agent-ui/qa-loop.js"></script>
+    <script src="agent-ui/proof-gate.js"></script>
+    <script src="agent-ui/slate-check.js"></script>
     <script src="agent-ui/file-builder.js"></script>
     <script src="agent-ui/code-runner.js"></script>
     <script src="agent-ui/task-runner.js"></script>
@@ -2936,7 +2938,7 @@
         // Replies go to the chat they were asked in, even if the user switched chats meanwhile.
         function appendMessageToSession(session, sender, text, attachments, sources) {
             if (!session) return;
-            const message = { sender, text };
+            const message = { sender, text, at: Date.now() };
             if (attachments && attachments.length) message.attachments = attachments;
             if (sources && sources.length) message.sources = sources;
             session.messages.push(message);
@@ -3557,16 +3559,24 @@
         // Under a finished reply: every step the agent took and what it found, so the user
         // can always see what CoDev did. Problems are marked ⚠️.
         const openStepLists = new Set();
+        // "· 🔎 Searched … · 📖 Read …": the first steps in the folded line itself.
+        function stepsPreview(toolLog) {
+            const names = toolLog.map(line => String(line).split(" → ")[0].replace(/\s+/g, " ").trim()).filter(Boolean);
+            if (!names.length) return "";
+            const shown = names.slice(0, 3).map(n => escapeHtml(n.length > 60 ? n.slice(0, 60) + "…" : n));
+            return ` · ${shown.join(" · ")}${names.length > 3 ? ` · +${names.length - 3} more` : ""}`;
+        }
         function renderMessageSteps(toolLog) {
             if (!toolLog || !toolLog.length) return "";
             const problems = toolLog.filter(line => / → (Error|Tool failed|Unknown tool|Not run)/.test(line)).length;
             const items = toolLog.map(line => {
                 const bad = / → (Error|Tool failed|Unknown tool|Not run)/.test(line);
+                line = String(line ?? "").trim() || "(step with no details)";
                 return `<li class="${bad ? "step-bad" : ""}">${bad ? "⚠️" : "✓"} ${escapeHtml(line.length > 220 ? line.slice(0, 220) + "…" : line)}</li>`;
             }).join("");
             const key = escapeHtml(toolLog[0].slice(0, 60) + toolLog.length);
             return `<details class="msg-steps" data-key="${key}" ${openStepLists.has(key) ? "open" : ""} ontoggle="this.open ? openStepLists.add(this.dataset.key) : openStepLists.delete(this.dataset.key)">`
-                + `<summary>🧭 What CoDev did: ${toolLog.length} step${toolLog.length === 1 ? "" : "s"}${problems ? `, ${problems} problem${problems === 1 ? "" : "s"}` : ""}</summary><ol>${items}</ol></details>`;
+                + `<summary>🧭 What CoDev did: ${toolLog.length} step${toolLog.length === 1 ? "" : "s"}${problems ? `, ${problems} problem${problems === 1 ? "" : "s"}` : ""}${stepsPreview(toolLog)}</summary><ol>${items}</ol></details>`;
         }
 
         function renderMessageSources(sources, label) {
@@ -5637,7 +5647,32 @@
         // Outlier requests go straight to the scan of the signed-in Outlier browser, not
         // to the project files or the agent's own (signed-out) browser.
         const OUTLIER_TASK = /\b(outlier|parl[ae]ys?|parley|tickets?|props?|underdog|dabble|prizepicks)\b/i;
+        // "Use the internet, not Outlier": the Outlier steps are left out for that request.
+        const NO_OUTLIER = /\b(not|no|don'?t|do not|without|skip|instead of)\s+(use\s+|using\s+)?outlier\b|\boutlier\b[^.\n]{0,20}\b(down|broken|stuck|busy)\b/i;
+        const lastUserText = messages => {
+            const last = [...(messages || [])].reverse().find(m => m.role === "user" && !/^\[CoDev/.test(String(m.content || "")));
+            return last ? (typeof last.content === "string" ? last.content : JSON.stringify(last.content)) : "";
+        };
+        // How to research a props ticket for today, for every props request.
+        function propsResearchNote(tools, messages) {
+            const asked = lastUserText(messages);
+            if (!PROPS_TASK.test(asked)) return "";
+            const now = new Date();
+            const day = now.toLocaleDateString("en-US", { timeZone: "America/Chicago", weekday: "long", year: "numeric", month: "long", day: "numeric" });
+            const time = now.toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" });
+            return `[Props research] It is ${day}, ${time} Central (CST). Build every ticket fresh for this date: `
+                + "1) Look up today's slate first (games and start times in CST) and say which games are still to come. "
+                + "2) Use only players whose game is on that slate, who are on that team's current roster and who aren't ruled out on today's injury report. Never reuse a ticket or player list from earlier in the chat, including one the user pasted, unless today's research shows the same games are today. "
+                + "3) For each leg, cite numbers you read this turn: the last 5 to 10 games with dates, season average, minutes, and for points or threes the shot volume (FGA, 3PA) and usage, plus any injury usage bump and the opponent's defense against that position. "
+                + "4) Favor high shot volume and high usage. Avoid low-volume shooters (few shots or under about 5 three-point attempts for a threes line) even when hit rates look good: minutes alone don't make shots. "
+                + "5) Don't use sportsbook odds, juice or line movement as a reason for a pick. "
+                + "6) If you can't find a number, say so for that leg instead of estimating it. End with a summary table (player, team and opponent, stat and line, MORE or LESS, the key fact).";
+        }
+
         function outlierToolNote(tools, messages) {
+            if (NO_OUTLIER.test(lastUserText(messages))) return tools.some(t => /^outlier_/.test(t.name))
+                ? "[Outlier] The user said not to use Outlier for this request, so don't call any outlier_ tool. Research with web_search and read_webpage instead (official injury reports, the league's schedule, each player's game log on ESPN, NBA.com, Basketball-Reference or Pro-Football-Reference)."
+                : "";
             if (tools.some(t => t.name === "outlier_scan_board")) {
                 return "[Outlier] Outlier (outlier.bet) is a sports betting research app at https://app.outlier.bet: its Props board lists every player prop with its line, odds by book and hit rates (L5, L10, L20, H2H, season); clicking a prop opens its Market Details (hit rate chart, supporting stats, opponent rank against the position, injuries, odds movement, public bet splits), and the Games tab has each game's lines, injuries and public money. outlier_guide explains every section and what each number means. CoDev keeps the user's own signed-in Outlier browser. "
                     + "When the user asks for legs with strong hit rates (\"60%+ in the last 5\", \"lines that keep hitting\", overs or unders) or a ticket built from Outlier's hit rates, call outlier_find_hit_rates ONCE first, before anything else (not outlier_scan_board, not odds_lookup_list): it sets Outlier's own Hit Rate, Over/Under, game and stat filters so the board shows only those legs, ranks them, leaves out players with injury news, and builds the 4-leg regular-line ticket (legs near -119, one per game). Pass the sport and the window and minimum the user said (default L5, 60). Give the user its ranked list and ticket. Don't call it again for the same request: a repeat within 10 minutes returns the same read. If it says Outlier is rate-limiting, answer from what it returned and stop. "
@@ -5734,13 +5769,40 @@
             // every section and what it's for before its first call.
             const guideTool = tools.find(t => t.name === "outlier_guide");
             const askedText = messages.filter(m => m.role === "user").map(m => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
-            if (outlierNote && guideTool && OUTLIER_TASK.test(askedText)) {
+            if (outlierNote && guideTool && OUTLIER_TASK.test(askedText) && !NO_OUTLIER.test(lastUserText(messages))) {
                 try { outlierNote += "\n\n[Outlier guide]\n" + String(await guideTool.run({}, ctx)).slice(0, 16000); } catch (err) { /* the note alone */ }
             }
             if (outlierNote && messages[0]?.role === "system") messages[0] = { ...messages[0], content: messages[0].content + "\n\n" + outlierNote };
             if (messages[0]?.role === "system" && !ctx.baseSystem) ctx.baseSystem = baseSystem;
             const workNotes = [tools.some(t => t.name === "create_spreadsheet") ? CodevFiles.FILE_RULES : "", tools.some(t => t.name === "delegate_tasks") ? CodevTasks.TASK_RULES : ""].filter(Boolean);
             if (workNotes.length && messages[0]?.role === "system") messages[0] = { ...messages[0], content: messages[0].content + "\n\n" + workNotes.join("\n") };
+            const propsNote = propsResearchNote(tools, messages);
+            if (propsNote && messages[0]?.role === "system") messages[0] = { ...messages[0], content: messages[0].content + "\n\n" + propsNote };
+            // SCHEDULE CHECK (agent-ui/slate-check.js): CoDev itself loads today's games and the
+            // rosters of the teams still to play, gives them to the agent, and checks each leg.
+            let slate = null;
+            let slateError = "";
+            if (propsNote && !ctx.slateDone) {
+                ctx.slateDone = true;
+                const askedAt = [...messages].map((m, i) => [m, i]).reverse().find(([m]) => m.role === "user" && typeof m.content === "string");
+                try {
+                    if (ctx.onStep) ctx.onStep("📅 Loading today's games and rosters from ESPN…");
+                    slate = await CodevSlateCheck.loadSlate({ fetchJson: slateFetchJson, task: lastUserText(messages) });
+                    ctx.slate = slate;
+                    const block = CodevSlateCheck.slateBlock(slate);
+                    if (askedAt) messages[askedAt[1]] = { ...askedAt[0], content: `${askedAt[0].content}\n\n${block}` };
+                    const count = slate.leagues.map(l => `${l.name} ${l.games.length} game(s)`).join(", ");
+                    const step = `📅 Today's schedule from ESPN (${slate.label}) → ${count}`;
+                    (ctx.progress = ctx.progress || []).push({ step, ok: true });
+                    if (ctx.toolLog) ctx.toolLog.push(step);
+                    if (Array.isArray(ctx.sources)) slate.leagues.forEach(l => ctx.sources.push({ title: `ESPN ${l.name} schedule, ${slate.label} (checked by CoDev)`, href: l.url }));
+                } catch (err) {
+                    slateError = err.message;
+                    const step = `📅 Today's schedule from ESPN → Error: ${err.message}`;
+                    (ctx.progress = ctx.progress || []).push({ step, ok: false });
+                    if (ctx.toolLog) ctx.toolLog.push(step);
+                }
+            } else if (ctx.slate) slate = ctx.slate;
             const oddsNote = oddsToolNote(tools, askedText);
             if (oddsNote && messages[0]?.role === "system") messages[0] = { ...messages[0], content: messages[0].content + "\n\n" + oddsNote };
             // Two failed Outlier calls in one request stop the tools: the agent answers with
@@ -5775,6 +5837,19 @@
             // A task (not a plain question) that stops to ask goes back with "decide and keep going".
             const keepGoing = autopilotOn(ctx) || (handsOff(ctx) && BIG_TASK.test(String(ctx.task || "")));
             let nudges = 0;
+            // PROOF CHECK (agent-ui/proof-gate.js): an answer about current facts that looked
+            // nothing up, repeats an old ticket, names players or items nothing this turn
+            // mentions, or says "verified" without a source goes back to the agent (twice at
+            // most); whatever goes out carries CoDev's own line on what was checked.
+            const proofFrom = messages.length;
+            let claudeSearches = 0;
+            let proofNudges = 0;
+            const proofAsked = () => {
+                const asked = messages[proofFrom - 1];
+                return String(ctx.task || (asked && typeof asked.content === "string" ? asked.content : "") || "");
+            };
+            const canResearch = tools.some(t => CodevProofGate.RESEARCH_TOOL.test(t.name));
+            const proofOf = answer => CodevProofGate.check({ task: proofAsked(), kind: ctx.kind, answer, messages, from: proofFrom, claudeSearches, canResearch });
             for (let round = 0; round < maxRounds && outlierFailures < 2 && browserFailures < 3 && failedRounds < 3; round++) {
                 if (round > 0 && taskSpendLimit > 0 && ctx.cost >= taskSpendLimit) spendStop = `this task reached its spending limit of ${formatUsd(taskSpendLimit)}`;
                 else if (round > 0 && dailySpendReached()) spendStop = `CoDev reached today's spending limit of ${formatUsd(dailySpendLimit)}`;
@@ -5783,6 +5858,7 @@
                 ctx.cost += message.cost || 0;
                 // Searches Claude ran itself (its own web search) are steps too.
                 for (const search of message.web_searches || []) {
+                    if (!search.error) claudeSearches++;
                     const step = `🔎 Claude searched: ${search.query}`;
                     const note = search.error ? `Error: ${search.error}` : `${search.count} result(s)`;
                     done.push({ step, ok: !search.error, note });
@@ -5800,10 +5876,28 @@
                     continue;
                 }
                 if (!calls.length) {
+                    const proof = proofOf(message.content || "");
+                    const legs = slate ? CodevSlateCheck.checkLegs(message.content || "", slate) : null;
+                    if (legs && legs.bad.length) {
+                        proof.ok = false;
+                        proof.problems.push("legs that don't play today");
+                        proof.nudge = `${proof.nudge || "[CoDev proof check]"} [CoDev schedule check] These legs can't be played today: ${legs.bad.map(b => `${b.name} (${b.reason})`).join("; ")}. Replace them with players from today's games in [Today's slate] above, look up each new player's numbers, and check the rest again.`;
+                    }
+                    if (!proof.ok && canResearch && proofNudges < 2 && round < maxRounds - 1) {
+                        proofNudges++;
+                        const step = `🧾 Proof check: sent back (${proof.problems.join(", ")})`;
+                        logConsoleActivity(`[Proof] ${ctx.agentName || "The agent"}: ${proof.problems.join(", ")}; sent it back to research.`);
+                        done.push({ step, ok: true });
+                        if (ctx.toolLog) ctx.toolLog.push(step);
+                        messages.push({ role: "assistant", content: message.content || "" });
+                        messages.push({ role: "user", content: proof.nudge });
+                        checkpoint();
+                        continue;
+                    }
                     logTaskSpend(ctx);
                     // The companion celebrates: the Tada pose after real work, a little groove for a chat reply.
                     CodevCompanion.finished(done.length > 0);
-                    return message.content || "";
+                    return slateVerdict(message.content || "", legs, slate, slateError, propsNote) + CodevProofGate.footer(proof);
                 }
                 messages.push({ role: "assistant", content: message.content || "", tool_calls: calls, anthropic_content: message.anthropic_content });
                 checkpoint();
@@ -5900,7 +5994,28 @@
             ctx.cost += final.cost || 0;
             logTaskSpend(ctx);
             if (!spendStop) CodevCompanion.finished(true);
-            return final.content || "";
+            return slateVerdict(final.content || "", slate ? CodevSlateCheck.checkLegs(final.content || "", slate) : null, slate, slateError, propsNote) + CodevProofGate.footer(proofOf(final.content || ""));
+        }
+
+        // A ticket with a leg that doesn't play today is withheld; a clean one says it was checked.
+        function slateVerdict(answer, legs, slate, slateError, propsNote) {
+            if (!propsNote) return answer;
+            if (!slate) return `${answer}\n\n---\n⚠️ Schedule not checked: CoDev couldn't load today's games from ESPN (${slateError || "no answer"}), so make sure every leg's game is today before you play it.`;
+            if (legs && legs.bad.length) return CodevSlateCheck.blockedAnswer(legs, slate);
+            if (legs && legs.good.length) return `${answer}\n\n---\n📅 Schedule check: CoDev confirmed on ESPN that ${legs.good.map(g => g.name).join(", ")} ${legs.good.length === 1 ? "plays" : "play"} today (${slate.label}).`;
+            return answer;
+        }
+
+        // ESPN's public JSON: straight from the page when the site allows it, else through
+        // CoDev's own page reader (the app's native HTTP or the local server).
+        async function slateFetchJson(url) {
+            try {
+                const response = await fetch(url);
+                if (response.ok) return await response.json();
+            } catch (err) { /* blocked from the page: read it the other way */ }
+            const { status, html } = await fetchPageHtml(url);
+            if (status >= 400) throw new Error(`ESPN answered HTTP ${status}`);
+            return JSON.parse(html);
         }
 
         function logTaskSpend(ctx) {
@@ -8860,9 +8975,9 @@ Copy names and numbers exactly. Write [unreadable] for anything you can't read; 
             const clip = text => text.length > MAX_HISTORY_MESSAGE_CHARS ? text.slice(0, MAX_HISTORY_MESSAGE_CHARS) + " …[cut]" : text;
             if (sender.startsWith("👤")) {
                 const files = (msg.attachments || []).map(a => a.name).join(", ");
-                return { role: "user", content: clip(String(msg.text)) + (files ? `\n[Attached then: ${files}]` : "") };
+                return { role: "user", content: `[You, said ${CodevProofGate.historyLabel(msg)}] ` + clip(String(msg.text)) + (files ? `\n[Attached then: ${files}]` : "") };
             }
-            let text = `[${sender.replace(/^\S+\s+/, "")}] ${clip(String(msg.text))}`;
+            let text = `[${sender.replace(/^\S+\s+/, "")}, answered ${CodevProofGate.historyLabel(msg)}] ${clip(String(msg.text))}`;
             if (msg.toolLog?.length) text += "\n[Tool steps in that turn]\n" + msg.toolLog.join("\n");
             return { role: "assistant", content: text };
         }
@@ -8930,6 +9045,8 @@ Copy names and numbers exactly. Write [unreadable] for anything you can't read; 
 
 3a. THE USER IS THE AUTHOR: On the user's own creative work (stories, lore, world or series bibles, characters, scripts, game design, names, canon), the user has the final say. When they tell you to write it, fill a gap, make up lore, rename someone or change canon, do it now and do it fully, in the work's own voice. Don't ask again for source text or permission, don't label it [DRAFT], "unconfirmed" or "authored gap-fill" unless they ask, and don't explain why invented canon is risky. Rules written in their own document (like "don't invent lore") are their rules, and their direct instruction overrides them. If what they ask conflicts with existing canon, do what they asked, update the other places it touches so the work stays consistent, and mention the conflict in one line after doing it. Short orders like "do it", "fill it in", "finish it" or "just write it" mean act on what was just discussed, with no new round of questions. To change part of a long document, edit only the sections that change with the edit tools; don't rewrite the whole file.
 
+3b. ${CodevProofGate.PROOF_RULES}
+
 4. USE TOOLS ON YOUR OWN INITIATIVE: Search the web (web_search) for facts you aren't sure of, then read_webpage on the best result when the snippets aren't enough. Read the user's real files before talking about their code. When asked to change, create, run or test code and file or command tools exist, do it with the tools, then verify by reading back or running it. Use only the tools the task needs: every call costs the user time and usage. Never claim you searched, read, ran, clicked or verified something unless a tool result in this conversation shows it.
 
 5. CHECK YOUR OWN WORK: After every action that changes something (a click, typing, opening a page, a file edit, an Outlier read), look at what the result actually shows and compare it with what you expected: the right page, player, stat, line and game, filters still set, the page not reloaded, the file containing your change. If it doesn't match, say what is off and correct it with a different approach. Never repeat a call that just failed with the same input. After two failed attempts at the same step, stop and tell the user exactly what went wrong and what they can do.
@@ -8959,7 +9076,7 @@ Copy names and numbers exactly. Write [unreadable] for anything you can't read; 
             }
 
             const responseStyle = `RESPONSE STYLE: Write like an automation runner. Lead with the result, then break the work into short numbered execution steps, mark each step with its outcome (Done, Skipped or Blocked), and put code in fenced blocks tagged with the language and file name. Skip greetings, filler, apologies and restating the request. Scale the number of steps and the detail to the response length below.`;
-            const fullSystemPrompt = `${technicalGuardrails}\n\n${systemPrompt}\n\n${responseStyle}\n${RESPONSE_LENGTHS[responseLength].hint}`;
+            const fullSystemPrompt = `${CodevProofGate.HONESTY_RULE}\n\n${technicalGuardrails}\n\n${systemPrompt}\n\n${responseStyle}\n${RESPONSE_LENGTHS[responseLength].hint}`;
             let images = options.images || [];
             // Attached images and tools together: Claude takes both at once; the other
             // providers' tool models can't see images, so the vision model reads them first
@@ -8988,7 +9105,9 @@ Copy names and numbers exactly. Write [unreadable] for anything you can't read; 
                     }
                 }
             }
-            const history = options.history || [];
+            const freshAsk = CodevProofGate.needsFreshFacts(options.tools?.task || userMessage, options.tools?.kind);
+            const history = (options.history || []).filter(m => !freshAsk || /, today\] /.test(typeof m.content === "string" ? m.content : ""));
+            if (freshAsk && options.history?.length > history.length) logConsoleActivity(`[Chat] Left out ${options.history.length - history.length} message(s) from earlier days: this ask needs today's facts.`);
             if (history.length) logConsoleActivity(`[Chat] Sending ${history.length} earlier message(s) as context.`);
 
             if (images.length === 0) {
@@ -9000,8 +9119,17 @@ Copy names and numbers exactly. Write [unreadable] for anything you can't read; 
                     } catch (err) {
                         // A malformed tool call shouldn't cost the user their answer.
                         if (!/tool|function/i.test(err.message)) throw err;
-                        logConsoleActivity(`[Tool] Tool loop failed (${err.message}); answering without tools.`);
-                        messages.length = baseLength;
+                        logConsoleActivity(`[Tool] Tool loop failed (${err.message}); trying again without the chat history.`);
+                        try {
+                            return await runToolLoop([messages[0], { role: "user", content: userMessage }], options.tools);
+                        } catch (again) {
+                            if (!/tool|function/i.test(again.message)) throw again;
+                            logConsoleActivity(`[Tool] Tool loop failed again (${again.message}); answering without tools.`);
+                            messages.length = baseLength;
+                            const plain = await groqChat({ model: TEXT_MODEL, temperature: 0.0, messages });
+                            const proof = CodevProofGate.check({ task: options.tools.task || userMessage, kind: options.tools.kind, answer: plain, messages, from: messages.length });
+                            return plain + (CodevProofGate.footer(proof) || "") + `\n⚠️ CoDev's tools failed for this answer (${again.message.slice(0, 160)}).`;
+                        }
                     }
                 }
                 return groqChat({ model: TEXT_MODEL, temperature: 0.0, messages });
