@@ -76,12 +76,19 @@ jobs:
           run edit '{"input":"uploads/person.png","steps":[{"op":"remove_background"}],"output":"outputs/cutout"}'
           run edit '{"input":"uploads/person.png","steps":[{"op":"upscale","scale":2}],"output":"outputs/bigger"}'
           run edit '{"input":"uploads/person.mp4","steps":[{"op":"trim","start":0,"end":0.5},{"op":"upscale","scale":2}],"output":"outputs/bigger-clip"}'
-          ls -la /tmp/media/outputs
+          # Beats: one from the settings alone, then one inspired by it (Demucs splits it, then it's listened to).
+          run beats '{"output":"outputs/beats/ci","count":1,"seconds":40,"mood":"dark","bpm":150,"key":"G minor","seed":4}'
+          test -s /tmp/media/outputs/beats/ci-1.mp3 && test -s /tmp/media/outputs/beats/ci-1.mid && test -s /tmp/media/outputs/beats/ci-1-808.mp3
+          cp /tmp/media/outputs/beats/ci-1.mp3 /tmp/media/uploads/ref.mp3
+          run beats '{"input":"uploads/ref.mp3","output":"outputs/beats/inspired","count":2,"seconds":35,"seed":9}'
+          python3 -c "import json; r=json.load(open('/tmp/result.json')); h=r['heard']; print(r['heard_in_words']); assert abs(h['bpm']-150)<=2, h['bpm']; assert h['key']=='G minor', h['key']; assert len(r['beats'])==2"
+          run clip '{"input":"uploads/ref.mp3","output":"outputs/clip.mp3","seconds":20}'
+          ls -la /tmp/media/outputs /tmp/media/outputs/beats
 
       - name: Run CoDev's media tests against the image
         run: |
           npm ci --ignore-scripts
-          CODEV_MEDIA_IMAGE=codev-media:local node --test tests/media.test.js
+          CODEV_MEDIA_IMAGE=codev-media:local node --test tests/media.test.js tests/beats.test.js
 
       - name: Publish the image
         if: github.ref == 'refs/heads/main'

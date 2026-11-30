@@ -44,6 +44,10 @@ const TYPES = {
 
 class MediaError extends Error {}
 
+// Kept in step with MOODS and INSTRUMENTS in image/codev_beats.py.
+const BEAT_MOODS = { dark: 1, eerie: 1, sad: 1, bouncy: 1, hype: 1, chill: 1, triumphant: 1 };
+const BEAT_INSTRUMENTS = ['bell', 'pluck', 'keys', 'pad', 'flute', 'strings', 'lead', 'choir'];
+
 function kindOf(name) {
     const ext = path.extname(String(name)).toLowerCase();
     return Object.keys(KINDS).find(kind => KINDS[kind].includes(ext)) || null;
@@ -406,6 +410,95 @@ function createMedia({ dataDir, log = () => {}, dockerPath, resolveUser, authori
         return { text: `Made ${files.map(f => f.name).join(', ')} (${Math.round((result.info || {}).duration || 0)}s). Use it in media_edit (voiceover {file}) or give it to the user as is.`, files };
     }
 
+    // BEATS: original instrumental beats inspired by a song (image/codev_beats.py).
+    // Everything runs in the media image on this computer with no AI; the one
+    // optional paid call is a short OpenAI listen that describes the song's vibe.
+    async function runBeatsJob(dir, command, spec) {
+        let result = await runJob(dir, command, spec);
+        // A media image from before the beat maker: get the new one once, then try again.
+        if (!result.ok && /unknown command/.test(String(result.error)) && setup.image === wantedImage) {
+            log(`The media tools are out of date; downloading ${wantedImage} again for the beat maker.`);
+            const pull = await run(['pull', wantedImage], { timeoutMs: 60 * 60 * 1000 });
+            if (pull.code !== 0) throw new MediaError('The media tools on this computer are too old for making beats, and the new ones couldn\'t be downloaded. Check the internet connection and try again.');
+            result = await runJob(dir, command, spec);
+        }
+        return result;
+    }
+
+    async function describeVibe(dir, rel, key) {
+        const clipRel = `.jobs/vibe-${crypto.randomBytes(4).toString('hex')}.mp3`;
+        const cut = await runBeatsJob(dir, 'clip', { input: rel, output: clipRel, seconds: 30 });
+        if (!cut.ok) throw new MediaError(cut.error);
+        const full = path.join(dir, clipRel);
+        try {
+            const data = fs.readFileSync(full).toString('base64');
+            const ask = 'Listen to this song clip as a music producer would. Ignore the lyrics. Answer with JSON only: '
+                + `{"mood": one of ${Object.keys(BEAT_MOODS).map(m => `"${m}"`).join(', ')}, "instrument": the main melodic sound, one of ${BEAT_INSTRUMENTS.map(i => `"${i}"`).join(', ')}, `
+                + '"energy": 0 to 1, "words": up to 12 words on the vibe (like "dark, bouncy, sparse piano, hard 808s, club energy")}.';
+            let lastErr = '';
+            for (const model of [process.env.CODEV_OPENAI_AUDIO_MODEL || 'gpt-audio-mini', 'gpt-4o-audio-preview']) {
+                const res = await fetch('https://api.openai.com/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+                    body: JSON.stringify({ model, modalities: ['text'], max_completion_tokens: 200,
+                        messages: [{ role: 'user', content: [{ type: 'text', text: ask }, { type: 'input_audio', input_audio: { data, format: 'mp3' } }] }] })
+                });
+                const reply = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    const textOut = String(reply.choices?.[0]?.message?.content || '');
+                    const match = /\{[\s\S]*\}/.exec(textOut);
+                    const vibe = match ? JSON.parse(match[0]) : { words: textOut.slice(0, 120) };
+                    return { ...vibe, model };
+                }
+                lastErr = reply.error?.message || `HTTP ${res.status}`;
+                if (res.status === 401 || res.status === 429) break;  // a bad key or no credit: another model won't help
+            }
+            throw new MediaError(lastErr);
+        } finally {
+            fs.rm(full, { force: true }, () => {});
+        }
+    }
+
+    async function toolBeats(args = {}, ctx = {}) {
+        await gate(ctx, 'music_beat', args);
+        await ready();
+        const dir = folderFor(ctx);
+        const rel = args.reference ? path.relative(dir, fileIn(dir, args.reference)).replace(/\\/g, '/') : null;
+        if (rel && !['audio', 'video'].includes(kindOf(rel))) throw new MediaError(`${rel} isn't a song or a video. Use the file the user recorded with 🎵 or attached.`);
+        const spec = {};
+        for (const k of ['bpm', 'key', 'mood', 'instrument', 'hats', 'bounce', 'energy', 'seed', 'count', 'seconds', 'vibe']) if (args[k] !== undefined && args[k] !== null && args[k] !== '') spec[k] = args[k];
+        const notes = [];
+        const key = String((ctx.meta && ctx.meta['codev/openaiKey']) || process.env.OPENAI_API_KEY || '').trim();
+        if (rel && key && args.openai_listen !== false && !args.seed) {
+            try {
+                const vibe = await describeVibe(dir, rel, key);
+                if (vibe.mood && !spec.mood && BEAT_MOODS[vibe.mood]) spec.mood = vibe.mood;
+                if (vibe.instrument && !spec.instrument && BEAT_INSTRUMENTS.includes(vibe.instrument)) spec.instrument = vibe.instrument;
+                if (typeof vibe.energy === 'number' && spec.energy === undefined) spec.energy = Math.max(0, Math.min(1, vibe.energy));
+                spec.vibe = [spec.vibe, vibe.words].filter(Boolean).join('; ');
+                notes.push(`OpenAI (${vibe.model}) heard the vibe as: ${vibe.words || vibe.mood} (about 2 to 3 cents).`);
+            } catch (err) {
+                notes.push(`The OpenAI listen didn't work (${err.message}), so the beats come from the measurements alone.`);
+            }
+        }
+        const stem = safeName(args.name || (rel ? `${path.basename(rel, path.extname(rel))}-beat` : 'beat')).replace(/\.[a-z0-9]+$/i, '');
+        const result = await runBeatsJob(dir, 'beats', { ...spec, input: rel, output: `outputs/beats/${stem}` });
+        if (!result.ok) throw new MediaError(`The beats didn't work: ${result.error}`);
+        const files = describe(result, dir).filter(f => f.kind === 'audio' && !/\.wav$/i.test(f.name) && !/-(drums|808|melody|chords)\.mp3$/i.test(f.name));
+        const lines = [];
+        if (result.heard_in_words && result.heard_in_words.length) lines.push('What CoDev heard in the song:', ...result.heard_in_words.map(l => `- ${l}`), '');
+        lines.push(...notes, ...(result.notes || []));
+        for (const b of result.beats) {
+            const c = b.checks || {};
+            lines.push(`Beat ${b.beat}: ${b.file} (${Math.round(b.seconds)} s, ${Math.round(b.bpm)} BPM, ${b.key}, ${b.mood}, ${b.instrument}; sections ${b.sections}; seed ${b.seed}). `
+                + `Checks: ${c.passed ? 'passed' : `problems: ${(c.problems || []).join('; ')}`} (loudness ${c.loudness_lufs} LUFS, peak ${c.peak_db} dB${c.fixed ? `; ${c.fixed}` : ''}).`);
+        }
+        lines.push('', 'Each beat also has its parts in the same folder (-drums, -808, -melody, -chords MP3s), a WAV, and a .mid file with every note, for the user to download.',
+            'Tell the user in plain words what was heard and what each beat is like; avoid music jargon. The user sees each beat under your reply with a player.',
+            'To change one beat ("more bounce", "darker", "longer"), call music_beat again with the same reference, that beat\'s seed and instrument, count 1, and the change (bounce, energy, hats, mood, bpm, seconds). The song is not listened to again, so it\'s quick and free.');
+        return { text: lines.join('\n'), files };
+    }
+
     const fileProp = { type: 'string', description: 'A file in the media folder, like "uploads/clip.mp4" (from media_files or the attachment note).' };
     const TOOLS = [
         { name: 'media_files', run: toolFiles, annotations: { readOnlyHint: true },
@@ -464,6 +557,31 @@ function createMedia({ dataDir, log = () => {}, dockerPath, resolveUser, authori
           inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'The words to read aloud.' }, voice: { type: 'string', description: 'A voice from the list above (default af_kore).' }, engine: { type: 'string', enum: ['kokoro', 'piper'], description: 'kokoro (natural, default) or piper (quicker).' },
               speed: { type: 'number', description: '0.5 to 2 (default 1).' }, output_name: { type: 'string', description: 'Optional: a short name for the MP3, without extension.' } }, required: ['text'] } }
     ];
+
+    TOOLS.push({ name: 'music_beat', run: toolBeats, annotations: { readOnlyHint: false, destructiveHint: false },
+        description: 'Make original instrumental beats (no vocals): trap, rap and TikTok-style vibe beats, of any length up to 5 and a half minutes. '
+            + 'Give it the song the user wants to be inspired by (reference: the file they recorded with the 🎵 music button or attached) and it listens on their computer: '
+            + 'it splits the song into drums, 808 and melody, measures the tempo, key, drum pattern and 808 moves, then writes, plays, mixes and checks new beats with that feel but their own notes, so nothing is copied. '
+            + 'All sounds are made by CoDev, so the user owns the beats outright. Without a reference it makes beats from mood and the other settings alone. '
+            + 'Use it whenever the user asks for a beat, an instrumental, or music "like" a song; call it once per request (it makes several beats in one go). '
+            + 'Map the user\'s plain words to settings (e.g. "harder" -> energy 0.85, "more bounce" -> bounce 0.8, "faster" -> bpm +10, "3 minutes" -> seconds 180), and leave the rest out so the song decides. '
+            + 'Don\'t use it to edit, cut or mix an existing song (use media_edit instead) or for songs with singing: it makes instrumentals only. Takes about 1 to 4 minutes. It needs Docker, like the video tools.',
+        inputSchema: { type: 'object', properties: {
+            reference: { type: 'string', description: 'The inspiration song in the media folder, like "uploads/music-1712.webm" or "uploads/song.mp3". Optional.' },
+            seconds: { type: 'number', description: 'Length of each beat in seconds, 30 to 330 (default 120). "3 minutes" is 180.' },
+            count: { type: 'integer', description: 'How many different beats to make, 1 to 5 (default 3).' },
+            mood: { type: 'string', enum: Object.keys(BEAT_MOODS), description: 'Optional: the mood (otherwise taken from the song).' },
+            instrument: { type: 'string', enum: BEAT_INSTRUMENTS, description: 'Optional: the main melody sound (otherwise picked per beat).' },
+            bpm: { type: 'number', description: 'Optional: tempo, 60 to 190 (otherwise the song\'s).' },
+            key: { type: 'string', description: 'Optional: like "F# minor" (otherwise the song\'s).' },
+            hats: { type: 'string', enum: ['sparse', 'normal', 'busy'], description: 'Optional: how busy the hi-hats are.' },
+            bounce: { type: 'number', description: 'Optional: 0 to 1, how much swing and bounce.' },
+            energy: { type: 'number', description: 'Optional: 0 (laid back) to 1 (hard-hitting).' },
+            vibe: { type: 'string', description: 'Optional: the user\'s own words about the feel, like "dark and cold, like a night drive".' },
+            seed: { type: 'integer', description: 'Only to remake a beat with changes: the seed from that beat (use count 1 and its instrument).' },
+            name: { type: 'string', description: 'Optional: a short name for the files.' },
+            openai_listen: { type: 'boolean', description: 'Optional: false skips the short OpenAI listen that describes the vibe (about 2 to 3 cents; only used when the user has an OpenAI key).' }
+        } } });
 
     // On a server there is no "user's computer" to search, so these two are left out.
     const LOCAL_TOOLS = [

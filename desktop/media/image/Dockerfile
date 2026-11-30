@@ -5,7 +5,8 @@
 #   Demucs        splits a voice from music and other sounds (stems)
 #   DeepFilterNet removes background noise from speech
 # and the extras: Kokoro and Piper voices, RobustVideoMatting and rembg for
-# backgrounds, Real-ESRGAN for upscaling, librosa for beats.
+# backgrounds, Real-ESRGAN for upscaling, librosa for beats, and codev_beats.py,
+# which hears a song and makes original instrumental beats inspired by it.
 # The models are downloaded while the image is built, because the containers
 # run without a network. CPU only, so it works on any PC.
 FROM python:3.11-slim-bookworm
@@ -36,6 +37,7 @@ ENV TORCH_HOME=/opt/models/torch \
 
 COPY download_models.py /app/download_models.py
 RUN python /app/download_models.py && chmod -R a+rX /opt/models
+COPY codev_beats.py /app/codev_beats.py
 COPY codev_media.py /app/codev_media.py
 
 LABEL org.opencontainers.image.source="https://github.com/phillbennett021423/CoDev_cloud" \
