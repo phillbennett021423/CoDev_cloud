@@ -159,7 +159,9 @@
                     const target = toolCtx || ctx || {};
                     if (target.onStep && tool.name !== "media_files") target.onStep(stepLabel(tool.name, args || {}));
                     const result = await transport.rpc("tools/call", { name: tool.name, arguments: args || {},
-                        _meta: { "codev/agentId": target.agentId || "default", "codev/agentName": target.agentName || "An agent" } }) || {};
+                        _meta: { "codev/agentId": target.agentId || "default", "codev/agentName": target.agentName || "An agent",
+                            // The beat maker's optional vibe listen uses the user's own OpenAI key, from their own computer.
+                            ...(tool.name === "music_beat" ? { "codev/openaiKey": openaiKey() } : {}) } }) || {};
                     const made = (result._meta && result._meta["codev/mediaFiles"]) || [];
                     if (made.length) {
                         target.mediaFiles = target.mediaFiles || [];
@@ -181,7 +183,13 @@
             if (name === "media_separate") return `🎚️ Separating the voice and music in ${args.file || "the clip"}`;
             if (name === "media_highlights") return `⭐ Finding the best moments in ${args.file || "the clip"}`;
             if (name === "media_speak") return "🗣️ Recording the voiceover";
+            if (name === "music_beat") return args.reference ? `🎵 Listening to ${args.reference} and making beats (1 to 4 minutes)` : "🎵 Making beats (1 to 2 minutes)";
             return `🎬 ${name}`;
+        }
+
+        // The user's own OpenAI key from Settings, if they added one (only music_beat gets it).
+        function openaiKey() {
+            try { return localStorage.getItem("codev_openai_key") || ""; } catch { return ""; }
         }
 
         // Message attachments for the reply: kept small (names only) so chats stay light.

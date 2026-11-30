@@ -839,6 +839,7 @@
                             <span id="activeAgentIndicator" onclick="openAgentPicker()" title="Choose agent" style="font-size: 0.75rem; color: var(--accent); white-space: nowrap; cursor: pointer;">Active: Architect</span>
                             <input type="text" id="userInput" enterkeyhint="send" placeholder="Ask your agents anything or type @filename to reference local file..." onkeydown="if(event.key==='Enter' && !event.isComposing) { event.preventDefault(); sendChatMessage(); }">
                             <button id="micBtn" class="mic-btn" onclick="toggleSpeechRecognition()" title="Voice Input (STT)">🎤</button>
+                            <button id="musicBtn" class="mic-btn" onclick="toggleMusicRecording()" title="Let CoDev hear a song: play it out loud and tap. It records the music for beat making and never types out the lyrics.">🎵</button>
                             <button id="attachBtn" class="tool-btn" onclick="document.getElementById('attachmentInput').click()" title="Attach images, PDFs, spreadsheets, text files, videos or audio">📎</button>
                             <button id="screenshotFolderBtn" class="tool-btn" onclick="pickScreenshotFolder()" title="Pick a folder of screenshots (like Dabble slips) for the agents to read">📸</button>
                             <button id="deepResearchBtn" class="tool-btn" onclick="toggleDeepResearch()" title="Deep research: read many sources and write a cited report (for your next message)" aria-pressed="false">🔬</button>
@@ -6695,6 +6696,76 @@ Copy names and numbers exactly. Write [unreadable] for anything you can't read; 
             setMicButtonRecording(true);
             logConsoleActivity("Recording... click 🎤 again to stop.");
             recordingTimer = setTimeout(() => mediaRecorder && mediaRecorder.state === "recording" && mediaRecorder.stop(), MAX_RECORDING_MS);
+        }
+
+        // THE 🎵 MUSIC BUTTON
+        // Not the voice mic: it records a song playing out loud so an agent can hear
+        // it (music_beat makes beats inspired by it). The voice filters are off,
+        // because echo cancellation and noise suppression wreck music, and nothing is
+        // transcribed: the lyrics never end up in the prompt.
+        const MAX_MUSIC_MS = 180000;
+        let musicRecorder = null;
+        let musicTimer = null;
+
+        function setMusicButtonRecording(on, seconds) {
+            const btn = document.getElementById("musicBtn");
+            if (!btn) return;
+            btn.style.borderColor = on ? "var(--danger)" : "var(--border-color)";
+            btn.style.color = on ? "var(--danger)" : "var(--text-main)";
+            btn.textContent = on ? `⏹ ${seconds || 0}s` : "🎵";
+        }
+
+        async function toggleMusicRecording() {
+            if (musicRecorder && musicRecorder.state === "recording") { musicRecorder.stop(); return; }
+            if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { alert("This browser can't record audio. Try Chrome or Edge."); return; }
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } });
+            } catch (err) {
+                logConsoleActivity("Microphone error: " + (err.name || err.message));
+                alert(err.name === "NotFoundError" ? "No microphone was found." : "CoDev couldn't use the microphone. Allow microphone access for CoDev in your phone's or computer's settings, then tap 🎵 again.");
+                return;
+            }
+            const type = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+            const chunks = [];
+            const started = Date.now();
+            musicRecorder = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 160000 });
+            musicRecorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+            const tick = setInterval(() => setMusicButtonRecording(true, Math.round((Date.now() - started) / 1000)), 1000);
+            musicRecorder.onstop = async () => {
+                clearTimeout(musicTimer);
+                clearInterval(tick);
+                stream.getTracks().forEach(t => t.stop());
+                setMusicButtonRecording(false);
+                const mime = musicRecorder.mimeType || type || "audio/webm";
+                musicRecorder = null;
+                const seconds = Math.round((Date.now() - started) / 1000);
+                if (seconds < 8) { alert("That was only a few seconds. Play the song and record at least 20 seconds, ideally a part with the drums."); return; }
+                const ext = /mp4/.test(mime) ? "m4a" : /ogg/.test(mime) ? "ogg" : "webm";
+                const file = new File(chunks, `song-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.${ext}`, { type: mime.split(";")[0] });
+                await attachRecordedSong(file, seconds);
+            };
+            musicRecorder.start(1000);
+            setMusicButtonRecording(true, 0);
+            logConsoleActivity("Listening to the music… tap 🎵 again to stop.");
+            musicTimer = setTimeout(() => musicRecorder && musicRecorder.state === "recording" && musicRecorder.stop(), MAX_MUSIC_MS);
+        }
+
+        async function attachRecordedSong(file, seconds) {
+            const att = { id: ++attachmentSeq, name: `🎵 song (${seconds}s)`, kind: "audio", images: [], text: "", thumb: "", processing: true, reservedImages: 0 };
+            pendingAttachments.push(att);
+            renderAttachmentTray();
+            const saved = await uploadForEditing(file, att);
+            att.processing = false;
+            att.status = "";
+            if (saved) {
+                att.text = `[The user played a song for you to hear, recorded with the 🎵 music button (${seconds} s), saved as "${saved.name}" in CoDev's media folder. It is music, not the user talking: don't transcribe it or quote its lyrics. To make beats inspired by it, call music_beat with reference "${saved.name}".]`;
+                if (!document.getElementById("userInput").value.trim()) document.getElementById("userInput").value = "Make me a beat inspired by this song";
+            } else {
+                att.text = "[The user recorded a song with the 🎵 music button, but it couldn't be saved for listening: beat making runs on the CoDev Windows app (with Docker). Tell the user to tap 🎵 in CoDev on their PC, or attach the song there.]";
+            }
+            renderAttachmentTray();
+            logConsoleActivity(saved ? `Recorded ${seconds}s of music for beat making (${saved.name}).` : "Recorded the song, but the media tools aren't available here.");
         }
 
         async function transcribeWithWhisper(blob) {

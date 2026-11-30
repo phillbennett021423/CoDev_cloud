@@ -11,6 +11,9 @@ media folder mounted at /media; nothing outside it is read or written.
   codev_media.py transcribe SPEC.json  {"input", "language"?, "output"?}
   codev_media.py find SPEC.json        {"input", "query", "language"?}
   codev_media.py separate SPEC.json    {"input", "output", "stems": "vocals" | "all"}
+  codev_media.py beats SPEC.json       {"input"?, "output", "count"?, "seconds"?, "bpm"?, "key"?, "mood"?, ...}
+                                       (original instrumental beats inspired by a song: codev_beats.py)
+  codev_media.py clip SPEC.json        {"input", "output", "seconds"?}  (the song's busiest stretch, small, to describe its vibe)
 
 Progress goes to stderr; the last line on stdout is the JSON result.
 """
@@ -1562,7 +1565,49 @@ def separate(spec):
         job.close()
 
 
-COMMANDS = {"edit": edit, "transcribe": transcribe, "find": find, "separate": separate, "highlights": highlights, "speak": speak}
+def beats(spec):
+    """Original instrumental beats, inspired by the song in input (codev_beats.py does the work)."""
+    import codev_beats
+    src = media_path(spec.get("input")) if spec.get("input") else None
+    if src and not probe(src)["has_audio"]:
+        raise MediaError(f"{shown(src)} has no sound to listen to")
+    out = media_path(spec.get("output") or "outputs/beats/beat", must_exist=False)
+    job = Job()
+    try:
+        stems = lambda path: demucs_split(path, job, two_stems=False)
+        result = codev_beats.make_beats(spec, src, out, stems, os.path.join(MEDIA, ".jobs", "beats-heard"))
+    except codev_beats.BeatError as err:
+        raise MediaError(str(err))
+    finally:
+        job.close()
+    result["files"] = [shown(f) for f in result["files"]]
+    for b in result["beats"]:
+        b["file"] = shown(b["file"])
+    return result
+
+
+def clip(spec):
+    """A short, small MP3 of the song's busiest part, for a model to describe what it sounds like."""
+    src = media_path(spec.get("input"))
+    if not probe(src)["has_audio"]:
+        raise MediaError(f"{shown(src)} has no sound to listen to")
+    import librosa
+    import numpy as np
+    seconds = float(spec.get("seconds") or 30)
+    y, sr = librosa.load(src, sr=11025, mono=True, duration=300)
+    rms = librosa.feature.rms(y=y, hop_length=512)[0]
+    win = max(1, int(seconds * sr / 512))
+    start = 0
+    if len(rms) > win:
+        sums = np.convolve(rms, np.ones(win), mode="valid")
+        start = int(np.argmax(sums)) * 512 / sr
+    out = media_path(spec.get("output") or ".jobs/clip.mp3", must_exist=False)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    ffmpeg(["-ss", f"{start:.2f}", "-t", f"{seconds:.2f}", "-i", src, "-vn", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", out], "Cutting a clip to describe")
+    return {"ok": True, "output": shown(out), "start": round(start, 1)}
+
+
+COMMANDS = {"edit": edit, "transcribe": transcribe, "find": find, "separate": separate, "highlights": highlights, "speak": speak, "beats": beats, "clip": clip}
 
 
 def main(argv):
