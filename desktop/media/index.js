@@ -415,14 +415,29 @@ function createMedia({ dataDir, log = () => {}, dockerPath, resolveUser, authori
     // optional paid call is a short OpenAI listen that describes the song's vibe.
     async function runBeatsJob(dir, command, spec) {
         let result = await runJob(dir, command, spec);
-        // A media image from before the beat maker: get the new one once, then try again.
-        if (!result.ok && /unknown command/.test(String(result.error)) && setup.image === wantedImage) {
-            log(`The media tools are out of date; downloading ${wantedImage} again for the beat maker.`);
-            const pull = await run(['pull', wantedImage], { timeoutMs: 60 * 60 * 1000 });
-            if (pull.code !== 0) throw new MediaError('The media tools on this computer are too old for making beats, and the new ones couldn\'t be downloaded. Check the internet connection and try again.');
+        // A media image from before the beat maker (or a copy of CoDev installed by hand,
+        // ahead of the published image): put this CoDev's beat maker on top of it, which
+        // takes seconds instead of downloading the whole 4 GB image again, then try again.
+        if (!result.ok && /unknown command/.test(String(result.error))) {
+            await addBeatMaker();
             result = await runJob(dir, command, spec);
         }
         return result;
+    }
+
+    async function addBeatMaker() {
+        const base = setup.image;
+        log(`The media tools (${base}) have no beat maker yet; adding it from ${IMAGE_DIR} as ${LOCAL_IMAGE}.`);
+        const work = fs.mkdtempSync(path.join(require('os').tmpdir(), 'codev-beats-'));
+        try {
+            for (const f of ['codev_beats.py', 'codev_media.py']) fs.copyFileSync(path.join(IMAGE_DIR, f), path.join(work, f));
+            fs.writeFileSync(path.join(work, 'Dockerfile'), `FROM ${base}\nCOPY codev_beats.py codev_media.py /app/\n`);
+            const build = await run(['build', '-t', LOCAL_IMAGE, work], { timeoutMs: 10 * 60 * 1000, maxBytes: 4 * 1024 * 1024 });
+            if (build.code !== 0) throw new MediaError(`Couldn't add the beat maker to the media tools: ${lastLine(build.stderr || build.stdout)}`);
+            setup.image = LOCAL_IMAGE;
+        } finally {
+            fs.rmSync(work, { recursive: true, force: true });
+        }
     }
 
     async function describeVibe(dir, rel, key) {
