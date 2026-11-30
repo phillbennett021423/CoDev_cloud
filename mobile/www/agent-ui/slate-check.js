@@ -122,7 +122,7 @@
             }
             if (!left.length) lines.push(`Every ${league.name} game today is already over.`);
         }
-        lines.push("Only players on the teams above whose games are still to come can be picks. CoDev checks every leg against this list and its rosters before the ticket is shown.");
+        lines.push("Start from these games: pick candidates from the teams above whose games are still to come, then research each one. Don't start from player names in earlier messages or in search results about other days. CoDev checks every leg against this list and today's rosters before the ticket is shown.");
         return lines.join("\n");
     }
 

@@ -91,6 +91,9 @@ test('old chat stays out of a date-sensitive ask', async t => {
         const session = chatSessions.find(s => s.id === activeChatId);
         session.messages.push({ sender: '👤 You', text: 'Brandon Miller over 21.5, Coby White over 17.5', at: Date.now() - 5 * 86400000 });
         session.messages.push({ sender: '🤖 PropMetrics', text: 'Strong picks: Miller, White.', at: Date.now() - 5 * 86400000 });
+        // An earlier answer from today is left out too: the ticket is rebuilt, not repeated.
+        session.messages.push({ sender: '👤 You', text: 'what do you think', at: Date.now() - 60000 });
+        session.messages.push({ sender: '🤖 PropMetrics', text: 'Matas Buzelis over 16.5 points.', at: Date.now() - 30000 });
     });
     await sendPrompt(page, 'best 4 man nba ticket today');
     await waitForChat(page, /Here is today|Not verified|blocked|Done/, 60000).catch(async err => {
@@ -99,5 +102,7 @@ test('old chat stays out of a date-sensitive ask', async t => {
     });
     const calls = await page.evaluate(() => window.__modelCalls);
     assert.doesNotMatch(JSON.stringify(calls[0].messages), /Coby White over 17\.5/);
+    assert.doesNotMatch(JSON.stringify(calls[0].messages), /Buzelis over 16\.5/);
+    assert.match(JSON.stringify(calls[0].messages), /what do you think/, "today's own messages from the user stay");
     assert.match(calls[0].system, /^HONESTY COMES FIRST/);
 });

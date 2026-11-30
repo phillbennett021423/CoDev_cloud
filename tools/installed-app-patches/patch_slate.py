@@ -16,8 +16,8 @@ rep('const fullSystemPrompt = `${technicalGuardrails}', 'const fullSystemPrompt 
 
 # Date-sensitive asks see only today's messages: an old ticket can't be handed back as new.
 rep('            const history = options.history || [];\n', '''            const freshAsk = CodevProofGate.needsFreshFacts(options.tools?.task || userMessage, options.tools?.kind);
-            const history = (options.history || []).filter(m => !freshAsk || /, today\\] /.test(typeof m.content === "string" ? m.content : ""));
-            if (freshAsk && options.history?.length > history.length) logConsoleActivity(`[Chat] Left out ${options.history.length - history.length} message(s) from earlier days: this ask needs today's facts.`);
+            const history = (options.history || []).filter(m => !freshAsk || m.role === "user" && /, today\\] /.test(typeof m.content === "string" ? m.content : ""));
+            if (freshAsk && options.history?.length > history.length) logConsoleActivity(`[Chat] Left out ${options.history.length - history.length} earlier message(s) (earlier answers and anything from before today): this ask needs today's facts.`);
 ''')
 
 # Today's slate, fetched by CoDev before the agent starts on a props ask.
