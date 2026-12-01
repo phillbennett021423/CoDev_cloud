@@ -1169,9 +1169,9 @@ glow_blend_mode = 1
 glow_hdr_threshold = 0.9
 
 [sub_resource type="StandardMaterial3D" id="Floor_mat"]
-albedo_color = Color(0.09, 0.09, 0.11, 1)
-roughness = 0.55
-metallic = 0.2
+albedo_color = Color(0.07, 0.075, 0.09, 1)
+roughness = 0.42
+metallic = 0.0
 
 [sub_resource type="PlaneMesh" id="Floor_mesh"]
 material = SubResource("Floor_mat")
@@ -1179,8 +1179,11 @@ size = Vector2(240, 240)
 
 [sub_resource type="StandardMaterial3D" id="Hero_mat"]
 albedo_color = Color(0.12, 0.2, 0.35, 1)
-metallic = 0.6
-roughness = 0.35
+metallic = 0.3
+roughness = 0.4
+emission_enabled = true
+emission = Color(0.05, 0.2, 0.6, 1)
+emission_energy_multiplier = 0.3
 
 [sub_resource type="CapsuleMesh" id="Hero_mesh"]
 material = SubResource("Hero_mat")
@@ -1188,8 +1191,11 @@ radius = 0.3
 height = 1.75
 
 [sub_resource type="StandardMaterial3D" id="Dummy_mat"]
-albedo_color = Color(0.3, 0.08, 0.08, 1)
+albedo_color = Color(0.45, 0.1, 0.1, 1)
 roughness = 0.6
+emission_enabled = true
+emission = Color(0.25, 0.03, 0.03, 1)
+emission_energy_multiplier = 0.2
 
 [sub_resource type="CapsuleMesh" id="Dummy_mesh"]
 material = SubResource("Dummy_mat")
@@ -1203,6 +1209,7 @@ environment = SubResource("Env_1")
 
 [node name="Sun" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.866, -0.354, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 0, 6, 0)
+rotation_degrees = Vector3(-50, -120, 0)
 light_energy = 0.9
 shadow_enabled = true
 
