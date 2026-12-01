@@ -619,6 +619,7 @@
             <span id="tab-outlier" onclick="switchView('outlier')" style="color: var(--success); font-weight: bold;">📈 Outlier</span>
             <span id="tab-notes" onclick="switchView('notes')" style="color: var(--accent); font-weight: bold;">📝 Notes</span>
             <span id="tab-studio" onclick="switchView('studio')" style="color: var(--warning); font-weight: bold;">🎭 Story Studio</span>
+            <span id="tab-fx" onclick="switchView('fx')" style="color: #ff6a3d; font-weight: bold;">🎆 FX Studio</span>
             <span id="tab-insurance" onclick="switchView('insurance')" style="color: var(--codev-blue); font-weight: bold;">🩺 Insurance</span>
             <span id="tab-console" onclick="switchView('console')">Console Logs</span>
         </div>
@@ -725,6 +726,9 @@
                 </div>
                 <div class="menu-item" onclick="switchView('studio')" title="Your games' characters, lore and scenes, written with your agents">
                     <span class="menu-icon">🎭</span> Story Studio
+                </div>
+                <div class="menu-item" onclick="switchView('fx')" title="Niagara-style visual effects: describe one, watch it live, export it to Godot">
+                    <span class="menu-icon">🎆</span> FX Studio
                 </div>
                 <div class="menu-item" onclick="switchView('insurance')" title="Your health and life insurance clients, alerts, SOAs, commissions and quoting">
                     <span class="menu-icon">🩺</span> Insurance Desk
@@ -968,6 +972,8 @@
 
             <!-- Story Studio: game projects, story bibles, character chats, scenes (agent-ui/story-studio.js) -->
             <div id="view-studio" class="alt-view-content"></div>
+            <!-- FX Studio: Niagara-style effects, live preview, Godot export (agent-ui/fx-studio*.js) -->
+            <div id="view-fx" class="alt-view-content"></div>
 
             <!-- Insurance Desk: clients, alerts, SOAs, commission checks, quoting (agent-ui/insurance-desk.js) -->
             <div id="view-insurance" class="alt-view-content"></div>
@@ -1048,6 +1054,7 @@
         <button class="mobile-tab" data-view="project" onclick="mobileTab('project')"><span class="tab-icon">📁</span>Files</button>
         <button class="mobile-tab" data-view="notes" onclick="mobileTab('notes')"><span class="tab-icon">📝</span>Notes</button>
         <button class="mobile-tab" data-view="studio" onclick="mobileTab('studio')"><span class="tab-icon">🎭</span>Story</button>
+        <button class="mobile-tab" data-view="fx" onclick="mobileTab('fx')"><span class="tab-icon">🎆</span>FX</button>
         <button class="mobile-tab" data-view="insurance" onclick="mobileTab('insurance')"><span class="tab-icon">🩺</span>Clients</button>
         <button class="mobile-tab" data-view="codev" onclick="mobileTab('codev')"><span class="tab-icon">⚡</span>Hub</button>
         <button class="mobile-tab" data-view="cloud" onclick="mobileTab('cloud')"><span class="tab-icon">☁️</span>Cloud</button>
@@ -1344,6 +1351,8 @@
     <script src="agent-ui/video-watch.js"></script>
     <script src="agent-ui/phone-browser.js"></script>
     <script src="agent-ui/story-studio.js"></script>
+    <script src="agent-ui/fx-studio.js"></script>
+    <script src="agent-ui/fx-studio-view.js"></script>
     <script src="agent-ui/lore-bridges.js"></script>
     <script src="agent-ui/insurance-desk.js"></script>
     <script src="agent-ui/odds-api.js"></script>
@@ -2184,8 +2193,8 @@
             document.getElementById("statusText").innerText = activeProviderKey() ? `${BACKEND_NAMES[currentBackend]} Live` : "Awaiting API Key";
         }
 
-        const VIEW_NAMES = ["chat", "project", "codev", "cloud", "outlier", "notes", "studio", "insurance", "console"];
-        const VIEW_LOG_MESSAGES = { codev: "Switched to CoDev Hub.", cloud: "Switched to Cloud Agents.", outlier: "Switched to Outlier slips.", notes: "Switched to Notes.", studio: "Switched to Story Studio.", insurance: "Switched to the Insurance Desk.", console: "Switched to Console Logs." };
+        const VIEW_NAMES = ["chat", "project", "codev", "cloud", "outlier", "notes", "studio", "fx", "insurance", "console"];
+        const VIEW_LOG_MESSAGES = { codev: "Switched to CoDev Hub.", cloud: "Switched to Cloud Agents.", outlier: "Switched to Outlier slips.", notes: "Switched to Notes.", studio: "Switched to Story Studio.", fx: "Switched to FX Studio.", insurance: "Switched to the Insurance Desk.", console: "Switched to Console Logs." };
 
         // STORY STUDIO (agent-ui/story-studio.js): each game project's story bible, kept
         // on this device. Agents get the studio_* tools and the bible's index when a task
@@ -2369,6 +2378,70 @@
             notesView.refresh();
         }
 
+        // FX STUDIO (agent-ui/fx-studio.js + fx-studio-view.js): Niagara-style effects an agent
+        // builds from plain words, a live bloom preview, and export into the Godot project.
+        const fxStore = window.CodevFx ? CodevFx.createFxStore(localStorage) : null;
+        let fxView = null;
+        function showFxView() {
+            if (!fxStore || !window.CodevFxView) return null;
+            if (fxView) { fxView.refresh(); return fxView; }
+            fxView = CodevFxView.mount(document.getElementById("view-fx"), fxStore, {
+                loadThree,
+                askAgent: text => {
+                    switchView("chat");
+                    const input = document.getElementById("userInput");
+                    input.value = text;
+                    sendChatMessage();
+                },
+                exportFiles: exportFxFiles,
+                log: logConsoleActivity
+            });
+            return fxView;
+        }
+        // Writes an exported effect into the Godot project: the Windows app's project folder
+        // (into the folder with project.godot), else the folder connected in Project Files,
+        // else a zip download.
+        async function exportFxFiles(out) {
+            let tools = [];
+            try { tools = await fetchAllMcpTools(); } catch (err) { tools = []; }
+            const write = tools.find(t => t.name === "write_file");
+            if (write) {
+                let prefix = "";
+                const status = tools.find(t => t.name === "gamedev_status");
+                const folder = window.codevDesktop?.mcpFolder ? await window.codevDesktop.mcpFolder() : "";
+                if (status && folder) {
+                    const text = String(await callMcpTool(status, {}, null));
+                    const m = /Godot project:\s*(.+)/.exec(text);
+                    const root = m ? m[1].trim() : "";
+                    const norm = v => v.replace(/\\/g, "/").replace(/\/+$/, "");
+                    if (root && norm(root).toLowerCase().startsWith(norm(folder).toLowerCase())) prefix = norm(root).slice(norm(folder).length).replace(/^\/+/, "");
+                    if (prefix) prefix += "/";
+                }
+                for (const [path, content] of Object.entries(out.files)) {
+                    const reply = String(await callMcpTool(write, { path: prefix + path, content }, null));
+                    if (/^Error/.test(reply)) throw new Error(reply);
+                }
+                logConsoleActivity(`[FX Studio] Exported ${Object.keys(out.files).length} files to ${prefix}${out.folder}.`);
+                return `into your project folder at ${prefix}${out.folder}`;
+            }
+            if (connectedDirectoryHandle) {
+                const reply = await writeWorkspaceFiles(out.files, { asked: true });
+                return `into the connected folder at ${out.folder} (${reply})`;
+            }
+            const name = out.folder.split("/").pop();
+            await saveBytesForUser(`${name}_godot.zip`, CodevFiles.zip(Object.entries(out.files)), "application/zip");
+            return `as ${name}_godot.zip (unzip it into your Godot project; connect the project folder to write it straight in next time)`;
+        }
+        // fx_look: frames of an effect for the agent's model to look at.
+        async function fxLook(effect, times, ctx) {
+            const view = showFxView();
+            if (!view) return "Error: FX Studio isn't available in this version of CoDev.";
+            const url = await view.look(effect, times);
+            const seen = [url];
+            if (currentBackend === "anthropic" && ctx) { ctx.toolImages = seen; return `[picture 1: attached for you to look at] Frames of "${effect.name}" at ${times.map(t => t.toFixed(2)).join(", ")} s (left to right, top to bottom).`; }
+            return `Frames of "${effect.name}" at ${times.map(t => t.toFixed(2)).join(", ")} s:${await describeToolImagesInWords(seen, "fx_look")}`;
+        }
+
         function showStudioView() {
             if (!storyStudio) return;
             if (storyStudioView) return storyStudioView.refresh();
@@ -2507,6 +2580,7 @@
             if (viewName === "outlier") showOutlierView();
             if (viewName === "notes") showNotesView();
             if (viewName === "studio") showStudioView();
+            if (viewName === "fx") showFxView();
             if (viewName === "insurance") showInsuranceView();
             if (viewName === "cloud") { updateCloudRepeatFields(); renderCloudTasks(); refreshCloudTasks(true); }
             if (VIEW_LOG_MESSAGES[viewName]) logConsoleActivity(VIEW_LOG_MESSAGES[viewName]);
@@ -5330,6 +5404,14 @@
             // The story bible's tools, only for a task about a game's story (they cost tokens on every call).
             if (storyStudio && CodevStoryStudio.isStudioTask(storyStudio, ctx?.task)) {
                 tools.push(...CodevStoryStudio.buildStudioTools(storyStudio, { writeFile: (path, content) => writeWorkspaceFile(path, content), writeFiles: files => writeWorkspaceFiles(files), readFolder: readWorkspaceFolder, confirm: async text => confirm(text) }));
+            }
+            // FX Studio's tools, for effect requests or while the FX tab is open (they cost tokens on every call).
+            if (fxStore && (CodevFx.isFxTask(ctx?.task) || currentViewName === "fx")) {
+                tools.push(...CodevFx.buildFxTools(fxStore, {
+                    open: name => { const v = showFxView(); if (v) v.open(name); },
+                    exportFiles: exportFxFiles,
+                    look: window.CodevFxView ? fxLook : null
+                }));
             }
             // The insurance book's tools: only when the user allowed agents in, and only for insurance requests.
             if (insuranceDesk && CodevInsuranceDesk.isDeskTask(insuranceDesk, ctx?.task)) {
@@ -9135,6 +9217,7 @@ ${CodevCodeIntel.BIG_PROJECT_RULES}`;
             else if (!coding && workspaceNote) workspaceNote = "[Workspace status] A project folder is connected; its files only matter if the user asks about them.";
             return [CODEV_IDENTITY, DEV_ROLES[role].prompt, general ? null : AUTONOMY_RULES, coding && codeAutopilot ? AUTOPILOT_RULES : codeAutopilot ? TASK_AUTOPILOT_RULES : null, coding ? null : REQUEST_KIND_NOTES[kind], workspaceNote,
                 agent.instructions && `[Agent instructions] ${agent.instructions}`, savedMemoryForPrompt(task), storyStudio && CodevStoryStudio.studioPromptBlock(storyStudio, task),
+                fxStore && CodevFx.isFxTask(task) && CodevFx.fxPromptBlock(fxStore),
                 insuranceDesk && CodevInsuranceDesk.deskPromptBlock(insuranceDesk, task), expertise && expertise.promptBlock(task), memory].filter(Boolean).join("\n\n");
         }
 
